@@ -107,7 +107,8 @@ ul.lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 <div id="entrar" hidden>
   <form id="formEntrar">
     <h1>Ruptura de estoque</h1>
-    <p>Use a mesma senha do BI Calu Tricot.</p>
+    <p>Use a mesma senha do BI Calu Tricot. Você só entra uma vez em cada aparelho.</p>
+    <input type="text" name="username" value="Calu Tricot" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;opacity:0;height:0;width:0;pointer-events:none">
     <input id="senha" type="password" autocomplete="current-password" placeholder="Senha" aria-label="Senha" required>
     <button class="prim" id="btnEntrar" type="submit">Entrar</button>
     <div class="erro" id="erroEntrar" role="alert"></div>
@@ -183,7 +184,7 @@ ul.lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 (() => {
   'use strict';
   const API = 'https://dbzgkhetrxjunzypowjy.supabase.co/functions/v1/alerta-api';
-  const CH_SENHA = 'bi_senha', CH_CACHE = 'estoque_cache_v1';
+  const CH_TOKEN = 'estoque_token', CH_CACHE = 'estoque_cache_v1';
   const $ = (s) => document.querySelector(s);
   const nf0 = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
   const nf1 = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -191,12 +192,23 @@ ul.lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ler = (k) => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
   const gravar = (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (e) {} };
+  // a chave do aparelho fica em dois lugares (localStorage e IndexedDB): se o iOS limpar um, o outro segura
+  const idb = (modo, fn) => new Promise((res) => {
+    try {
+      const rq = indexedDB.open('estoque', 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore('kv');
+      rq.onerror = () => res(null);
+      rq.onsuccess = () => { try { const tx = rq.result.transaction('kv', modo), r = fn(tx.objectStore('kv')); tx.oncomplete = () => res(r && 'result' in r ? r.result : null); tx.onerror = () => res(null); } catch (e) { res(null); } };
+    } catch (e) { res(null); }
+  });
+  const tokenLer = async () => ler(CH_TOKEN) || (await idb('readonly', (s) => s.get(CH_TOKEN))) || '';
+  const tokenGravar = async (v) => { gravar(CH_TOKEN, v); await idb('readwrite', (s) => (v ? s.put(v, CH_TOKEN) : s.delete(CH_TOKEN))); };
 
-  let senha = ler(CH_SENHA), dados = null, filtro = 'critico', busca = '', ordem = 'urgencia', limite = 60, offline = false;
+  let token = '', dados = null, filtro = 'critico', busca = '', ordem = 'urgencia', limite = 60, offline = false;
 
   async function api(acao, extra) {
-    const r = await fetch(API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-senha': senha }, body: JSON.stringify({ acao, ...(extra || {}) }) });
-    if (r.status === 401) { sair('Senha incorreta ou alterada.'); throw new Error('senha'); }
+    const r = await fetch(API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ acao, ...(extra || {}) }) });
+    if (r.status === 401) { sair('Sua sessão expirou. Entre de novo.'); throw new Error('senha'); }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.erro || ('erro ' + r.status));
     return j;
@@ -204,17 +216,24 @@ ul.lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 
   /* ---------- entrada / saída ---------- */
   function mostrarEntrar(msg) { $('#app').hidden = true; $('#entrar').hidden = false; $('#erroEntrar').textContent = msg || ''; $('#senha').focus(); }
-  function sair(msg) { senha = ''; gravar(CH_SENHA, ''); gravar(CH_CACHE, ''); dados = null; $('#ajustes').hidden = true; mostrarEntrar(msg); }
+  function sair(msg) { token = ''; tokenGravar(''); gravar(CH_CACHE, ''); dados = null; $('#ajustes').hidden = true; mostrarEntrar(msg); }
   $('#formEntrar').addEventListener('submit', async (e) => {
     e.preventDefault();
     const s = $('#senha').value, b = $('#btnEntrar');
     b.disabled = true; $('#erroEntrar').textContent = '';
-    const antiga = senha; senha = s;
-    try { await carregar(true); gravar(CH_SENHA, s); $('#senha').value = ''; $('#entrar').hidden = true; $('#app').hidden = false; render(); iniciarPush(); }
-    catch (err) { if (err.message !== 'senha') { senha = antiga; $('#erroEntrar').textContent = 'Não foi possível conectar. Tente de novo.'; } }
+    try {
+      // a senha só serve para trocar por uma chave deste aparelho; ela não é guardada
+      const r = await fetch(API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-senha': s }, body: JSON.stringify({ acao: 'login', ua: navigator.userAgent }) });
+      if (r.status === 401) { $('#erroEntrar').textContent = 'Senha incorreta.'; b.disabled = false; return; }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.token) throw new Error('login');
+      token = j.token; await tokenGravar(token);
+      await carregar(true);
+      $('#senha').value = ''; $('#entrar').hidden = true; $('#app').hidden = false; render(); iniciarPush();
+    } catch (err) { if (err.message !== 'senha') $('#erroEntrar').textContent = 'Não foi possível conectar. Tente de novo.'; }
     b.disabled = false;
   });
-  $('#btnSair').addEventListener('click', () => sair(''));
+  $('#btnSair').addEventListener('click', async () => { try { await api('logout'); } catch (e) {} sair(''); });
 
   /* ---------- dados ---------- */
   async function carregar(silencioso) {
@@ -377,10 +396,13 @@ ul.lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   }
 
   /* ---------- início ---------- */
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && senha && dados && Date.now() - Date.parse(dados.gerado_em) > 120000) carregar(true).catch(() => {}); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && token && dados && Date.now() - Date.parse(dados.gerado_em) > 120000) carregar(true).catch(() => {}); });
   registrarSW();
   (async () => {
-    if (!senha) { mostrarEntrar(''); return; }
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (_) {}
+    token = await tokenLer();
+    if (!token) { mostrarEntrar(''); return; }
+    gravar(CH_TOKEN, token);
     const c = ler(CH_CACHE); if (c) { try { dados = JSON.parse(c); } catch (_) {} }
     $('#app').hidden = false; if (dados) render();
     try { await carregar(true); } catch (e) { if (e.message !== 'senha') { $('#sub').textContent = 'Não foi possível carregar. Toque em atualizar.'; } }
