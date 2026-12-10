@@ -1,5 +1,5 @@
 // Service worker do app de ruptura: abre offline (cache) e recebe as notificações push.
-const VERSAO = 'ruptura-v1';
+const VERSAO = 'ruptura-v2';
 const BASICO = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
@@ -19,7 +19,7 @@ self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== self.location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-cache' }) // revalida sempre: o app novo vale na hora, sem esperar o cache do navegador
       .then((r) => { const copia = r.clone(); caches.open(VERSAO).then((c) => c.put(e.request, copia)); return r; })
       .catch(() => caches.match(e.request).then((r) => r || caches.match('./index.html')))
   );

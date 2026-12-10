@@ -397,6 +397,11 @@ ul.lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 
   /* ---------- início ---------- */
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && token && dados && Date.now() - Date.parse(dados.gerado_em) > 120000) carregar(true).catch(() => {}); });
+  // quando uma versão nova do app assume, recarrega uma vez para não ficar preso na antiga
+  if ('serviceWorker' in navigator) {
+    const tinhaControle = !!navigator.serviceWorker.controller; let recarregou = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (tinhaControle && !recarregou) { recarregou = true; location.reload(); } });
+  }
   registrarSW();
   (async () => {
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (_) {}
